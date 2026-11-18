@@ -5,7 +5,6 @@
 """
 from __future__ import annotations
 
-import json
 import os
 import signal
 import socket
@@ -30,9 +29,10 @@ def _free_port() -> int:
 class ServerHarness:
     __test__ = False  # 非测试类，避免 pytest 误收集
 
-    def __init__(self, data_dir: Path, port: int):
+    def __init__(self, data_dir: Path, port: int, extra_env: dict | None = None):
         self.data_dir = data_dir
         self.port = port
+        self.extra_env = extra_env or {}
         self.proc: subprocess.Popen | None = None
         self.log_file: Path | None = None
         self.client = httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=30)
@@ -45,6 +45,7 @@ class ServerHarness:
             "PIPELINE_KILL_GRACE_SECONDS": "10",
             "PIPELINE_PROC_POLL_INTERVAL": "0.05",
             "PIPELINE_SCHEDULER_TICK": "0.05",
+            **self.extra_env,
         }
         # 输出落文件而不是 PIPE：管道缓冲写满会冻结 uvicorn 事件循环
         self.log_file = self.data_dir / "server.log"

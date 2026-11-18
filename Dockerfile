@@ -11,6 +11,7 @@ COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
+COPY receiver ./receiver
 COPY examples ./examples
 
 # 数据根目录：SQLite、工作目录、日志，compose 会在此挂载命名卷

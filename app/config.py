@@ -34,6 +34,16 @@ SCHEDULER_TICK = _env_float("PIPELINE_SCHEDULER_TICK", "0.2")
 # 日志接口单次最多返回字节数
 LOG_MAX_BYTES = int(os.environ.get("PIPELINE_LOG_MAX_BYTES", str(1024 * 1024)))
 
+# 终态回调（烧录服务通知）
+# 单次 POST 等待接收端响应的超时（连接/读取各取该值）
+CALLBACK_TIMEOUT_SECONDS = _env_float("PIPELINE_CALLBACK_TIMEOUT_SECONDS", "5")
+# 失败后的重试节奏：base * factor^n，封顶 max，接收端暂不可用时持续重试不放弃
+CALLBACK_RETRY_BASE_SECONDS = _env_float("PIPELINE_CALLBACK_RETRY_BASE_SECONDS", "2")
+CALLBACK_RETRY_FACTOR = _env_float("PIPELINE_CALLBACK_RETRY_FACTOR", "2")
+CALLBACK_RETRY_MAX_SECONDS = _env_float("PIPELINE_CALLBACK_RETRY_MAX_SECONDS", "300")
+# 启动时对历史 pending 通知的扫描间隔（兜底，正常路径由事件直接入队）
+CALLBACK_SWEEP_SECONDS = _env_float("PIPELINE_CALLBACK_SWEEP_SECONDS", "30")
+
 
 def ensure_dirs() -> None:
     for path in (DATA_DIR, WORKDIR_ROOT, LOG_ROOT):

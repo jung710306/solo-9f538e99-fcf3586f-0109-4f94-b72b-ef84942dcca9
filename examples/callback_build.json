@@ -1,0 +1,24 @@
+{
+  "name": "example-callback-firmware",
+  "callback_url": "http://receiver:9000/callbacks",
+  "steps": [
+    {
+      "id": "prepare",
+      "command": "mkdir -p out && echo 'firmware source prepared' > out/source.txt",
+      "depends_on": [],
+      "timeout_seconds": 10
+    },
+    {
+      "id": "compile",
+      "command": "echo 'compiling firmware...' && sleep 0.3 && echo 'build ok' > out/build.txt",
+      "depends_on": ["prepare"],
+      "timeout_seconds": 30
+    },
+    {
+      "id": "package",
+      "command": "tar -czf out/firmware.tar.gz -C out build.txt source.txt && ls -l out",
+      "depends_on": ["compile"],
+      "timeout_seconds": 30
+    }
+  ]
+}

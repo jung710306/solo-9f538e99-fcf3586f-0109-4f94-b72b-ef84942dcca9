@@ -5,16 +5,20 @@ import asyncio
 import contextlib
 import json
 from pathlib import Path
+from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Query
 
 from . import __version__, config
+from .callbacks import CallbackDispatcher
 from .db import Database
-from .models import BuildCreate, BuildOut, CancelOut, LogOut, StepOut
+from .models import BuildCreate, BuildOut, CallbackOut, CancelOut, LogOut, StepOut
 from .scheduler import Scheduler
 
 db = Database()
 scheduler = Scheduler(db)
+dispatcher = CallbackDispatcher(db)
+scheduler.dispatcher = dispatcher
 
 
 def _step_out(row) -> StepOut:
@@ -28,6 +32,21 @@ def _step_out(row) -> StepOut:
         detail=row["detail"],
         started_at=row["started_at"],
         finished_at=row["finished_at"],
+    )
+
+
+async def _callback_out(build_id: int) -> Optional[CallbackOut]:
+    row = await db.get_callback(build_id)
+    if row is None:
+        return None
+    return CallbackOut(
+        url=row["callback_url"],
+        event_id=row["event_id"],
+        status=row["status"],
+        attempts=row["attempts"],
+        last_error=row["last_error"],
+        last_attempt_at=row["last_attempt_at"],
+        delivered_at=row["delivered_at"],
     )
 
 
@@ -46,17 +65,22 @@ async def _build_out(build_id: int) -> BuildOut:
         finished_at=row["finished_at"],
         detail=row["detail"],
         steps=steps,
+        callback=await _callback_out(build_id),
     )
 
 
 @contextlib.asynccontextmanager
 async def lifespan(app: FastAPI):
-    # 顺序不可颠倒：先落库连接，再清空旧构建残留并标记中断，最后才对外服务
+    # 顺序不可颠倒：先落库连接，再起回调投递器（恢复中断构建时即需登记通知），
+    # 再清空旧构建残留并标记中断，最后才对外服务
     await db.connect()
+    await dispatcher.start()
     app.state.recovery = await scheduler.recover()
     try:
         yield
     finally:
+        # 先停投递器（在途状态已在库中，重启后续投），再关库连接
+        await dispatcher.stop()
         await db.close()
 
 
@@ -67,6 +91,8 @@ app = FastAPI(
         "接收最多 12 步的 JSON DAG，在挂载工作目录中执行真实命令；"
         "全局最多两步并行，依赖全成功才启动，失败后代跳过，"
         "超时/取消终止整个进程组，支持逐步状态与日志查询。"
+        "提交时可指定 callback_url：构建终态确认（进程组清空、终态落库）后，"
+        "携带固定事件 ID 向烧录服务发送终态通知，失败自动按同一事件 ID 重试。"
     ),
     lifespan=lifespan,
 )

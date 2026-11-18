@@ -17,7 +17,8 @@ CREATE TABLE IF NOT EXISTS builds (
     detail           TEXT,
     created_at       TEXT NOT NULL,
     started_at       TEXT,
-    finished_at      TEXT
+    finished_at      TEXT,
+    callback_url     TEXT
 );
 CREATE TABLE IF NOT EXISTS steps (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -38,7 +39,28 @@ CREATE TABLE IF NOT EXISTS steps (
     UNIQUE(build_id, step_uid),
     FOREIGN KEY(build_id) REFERENCES builds(id)
 );
+-- 终态回调：事件 ID 与载荷在首次投递前落库，重启后按同一内容重试，接收端可去重
+CREATE TABLE IF NOT EXISTS callbacks (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    build_id        INTEGER NOT NULL UNIQUE,
+    event_id        TEXT NOT NULL,
+    callback_url    TEXT NOT NULL,
+    -- 首次投递前就序列化好的完整载荷；重试逐字重发，不重新生成
+    payload         TEXT NOT NULL,
+    status          TEXT NOT NULL DEFAULT 'pending',
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    last_error      TEXT,
+    last_attempt_at TEXT,
+    delivered_at    TEXT,
+    created_at      TEXT NOT NULL,
+    FOREIGN KEY(build_id) REFERENCES builds(id)
+);
 """
+
+# 旧版本库的增量迁移：列已存在时忽略报错
+_COLUMN_MIGRATIONS = (
+    ("builds", "callback_url", "ALTER TABLE builds ADD COLUMN callback_url TEXT"),
+)
 
 
 class Database:
@@ -56,6 +78,15 @@ class Database:
         await self._conn.execute("PRAGMA foreign_keys=ON")
         await self._conn.execute("PRAGMA busy_timeout=30000")
         await self._conn.executescript(_SCHEMA)
+        await self._migrate_columns()
+
+    async def _migrate_columns(self) -> None:
+        """对旧版本 SQLite 库补齐新增列；列已存在时跳过。"""
+        assert self._conn is not None
+        for table, column, ddl in _COLUMN_MIGRATIONS:
+            cols = await self.all(f"PRAGMA table_info({table})")
+            if all(row["name"] != column for row in cols):
+                await self.execute(ddl)
 
     async def close(self) -> None:
         if self._conn is not None:
@@ -79,10 +110,13 @@ class Database:
 
     # ---- 业务封装 -------------------------------------------------------
 
-    async def create_build(self, name: str, now: str) -> int:
+    async def create_build(
+        self, name: str, now: str, callback_url: Optional[str] = None
+    ) -> int:
         return await self.execute(
-            "INSERT INTO builds (name, status, created_at) VALUES (?, 'pending', ?)",
-            (name, now),
+            "INSERT INTO builds (name, status, created_at, callback_url) "
+            "VALUES (?, 'pending', ?, ?)",
+            (name, now, callback_url),
         )
 
     async def create_step(
@@ -204,4 +238,58 @@ class Database:
         return await self.all(
             f"SELECT * FROM steps WHERE build_id IN ({placeholders}) ORDER BY id",
             build_ids,
+        )
+
+    # ---- 终态回调 -------------------------------------------------------
+
+    async def get_callback(self, build_id: int) -> Optional[aiosqlite.Row]:
+        return await self.one(
+            "SELECT * FROM callbacks WHERE build_id=?", (build_id,)
+        )
+
+    async def create_callback(
+        self,
+        build_id: int,
+        event_id: str,
+        callback_url: str,
+        payload: str,
+        now: str,
+    ) -> bool:
+        """登记一条终态通知。返回 False 表示已存在（重复触发，幂等忽略）。"""
+        try:
+            await self.execute(
+                """
+                INSERT INTO callbacks
+                    (build_id, event_id, callback_url, payload, status,
+                     attempts, created_at)
+                VALUES (?, ?, ?, ?, 'pending', 0, ?)
+                """,
+                (build_id, event_id, callback_url, payload, now),
+            )
+            return True
+        except aiosqlite.IntegrityError:
+            # UNIQUE(build_id)：终态确认路径只应登记一次
+            return False
+
+    async def list_pending_callbacks(self) -> list[aiosqlite.Row]:
+        return await self.all(
+            "SELECT * FROM callbacks WHERE status='pending' ORDER BY id"
+        )
+
+    async def mark_callback_attempt(
+        self, callback_id: int, attempts: int, error: Optional[str], now: str
+    ) -> None:
+        await self.execute(
+            "UPDATE callbacks SET attempts=?, last_error=?, last_attempt_at=? "
+            "WHERE id=?",
+            (attempts, error, now, callback_id),
+        )
+
+    async def mark_callback_delivered(
+        self, callback_id: int, attempts: int, now: str
+    ) -> None:
+        await self.execute(
+            "UPDATE callbacks SET status='delivered', attempts=?, last_error=NULL, "
+            "last_attempt_at=?, delivered_at=? WHERE id=?",
+            (attempts, now, now, callback_id),
         )

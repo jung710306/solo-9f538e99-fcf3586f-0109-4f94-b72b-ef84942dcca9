@@ -74,6 +74,32 @@ def test_timeout_must_be_positive():
         BuildCreate(name="n", steps=[_step("a", timeout=0)])
 
 
+def test_callback_url_validation():
+    # 合法 http/https 地址（含首尾空白时自动裁剪）
+    ok = BuildCreate(
+        name="n",
+        steps=[_step("a")],
+        callback_url="  https://flasher.example.com/hooks/builds  ",
+    )
+    assert ok.callback_url == "https://flasher.example.com/hooks/builds"
+
+    # 缺省与空串均视为不指定回调
+    assert BuildCreate(name="n", steps=[_step("a")]).callback_url is None
+    assert BuildCreate(name="n", steps=[_step("a")], callback_url="   ").callback_url is None
+
+    # 仅允许 http/https，拒绝其它协议与畸形地址
+    for bad in (
+        "ftp://127.0.0.1/x",
+        "file:///etc/passwd",
+        "gopher://evil",
+        "javascript:alert(1)",
+        "not-a-url",
+        "http://",
+    ):
+        with pytest.raises(ValidationError):
+            BuildCreate(name="n", steps=[_step("a")], callback_url=bad)
+
+
 def test_starttime_identity_guard():
     my_pid = os.getpid()
     start = read_starttime(my_pid)

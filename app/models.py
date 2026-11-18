@@ -17,6 +17,10 @@ BUILD_TERMINAL = {"succeeded", "failed", "cancelled", "interrupted"}
 CANCEL_TERMINAL = "cancelled"
 TIMEOUT_TERMINAL = "failed"
 
+# 回调投递状态：待送 / 已送达（接收端 2xx 并已落回执）
+CALLBACK_PENDING = "pending"
+CALLBACK_DELIVERED = "delivered"
+
 
 class StepIn(BaseModel):
     id: Annotated[str, Field(min_length=1, max_length=128)]
@@ -42,6 +46,28 @@ class StepIn(BaseModel):
 class BuildCreate(BaseModel):
     name: Annotated[str, Field(min_length=1, max_length=128)]
     steps: Annotated[list[StepIn], Field(min_length=1, max_length=config.MAX_STEPS)]
+    # 可选：构建真正结束（步骤进程清空、终态确认）后接收通知的烧录服务地址
+    callback_url: Annotated[
+        Optional[str],
+        Field(default=None, max_length=2048, description="终态回调地址，仅允许 http/https"),
+    ] = None
+
+    @field_validator("callback_url")
+    @classmethod
+    def _valid_callback_url(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        v = v.strip()
+        if not v:
+            return None
+        # 轻量校验，拒绝 file://、gopher:// 等非 HTTP(S) 目标，避免 SSRF 到本地协议
+        lowered = v.lower()
+        if not (lowered.startswith("http://") or lowered.startswith("https://")):
+            raise ValueError("callback_url 仅允许 http:// 或 https:// 地址")
+        host_part = lowered.split("://", 1)[1]
+        if not host_part or host_part.startswith("/"):
+            raise ValueError("callback_url 缺少主机名")
+        return v
 
 
 class StepOut(BaseModel):
@@ -56,6 +82,17 @@ class StepOut(BaseModel):
     finished_at: Optional[str]
 
 
+class CallbackOut(BaseModel):
+    """终态通知投递状态，构建查询中可见；投递失败不影响构建本身的结论。"""
+    url: str
+    event_id: str
+    status: str  # pending（待送/重试中） | delivered（已送达并记下回执）
+    attempts: int
+    last_error: Optional[str]
+    last_attempt_at: Optional[str]
+    delivered_at: Optional[str]
+
+
 class BuildOut(BaseModel):
     id: int
     name: str
@@ -66,6 +103,8 @@ class BuildOut(BaseModel):
     finished_at: Optional[str]
     detail: Optional[str]
     steps: list[StepOut]
+    # 未指定回调地址的构建该字段为 None
+    callback: Optional[CallbackOut] = None
 
 
 class LogOut(BaseModel):

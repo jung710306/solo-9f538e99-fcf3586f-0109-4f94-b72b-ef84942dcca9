@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from . import config, proc
+from .callbacks import CallbackDispatcher
 from .db import Database
 from .models import BUILD_TERMINAL, BuildCreate, validate_dag
 
@@ -33,12 +34,20 @@ class Scheduler:
         self._slots = asyncio.Semaphore(config.MAX_PARALLEL)
         self._build_events: dict[int, asyncio.Event] = {}
         self._build_tasks: dict[int, asyncio.Task[None]] = {}
+        # 终态回调投递器，由应用装配（main.lifespan 注入），保持单向依赖
+        self.dispatcher: Optional[CallbackDispatcher] = None
+
+    async def _notify_terminal(self, build_id: int) -> None:
+        if self.dispatcher is not None:
+            await self.dispatcher.notify_build_terminal(build_id)
 
     # ------------------------------------------------------------------ API
 
     async def submit(self, payload: BuildCreate) -> int:
         validate_dag(payload.steps)  # ValueError 由路由层转 400
-        build_id = await self.db.create_build(payload.name, _now())
+        build_id = await self.db.create_build(
+            payload.name, _now(), callback_url=payload.callback_url
+        )
         log_dir = config.LOG_ROOT / str(build_id)
         log_dir.mkdir(parents=True, exist_ok=True)
         for step in payload.steps:
@@ -142,6 +151,8 @@ class Scheduler:
                 started=build["started_at"] is None,
                 finished=True,
             )
+            # 重启中断也是终态：残留进程已清空、终态已确认，登记终态回调
+            await self._notify_terminal(build_id)
         return {"builds": len(stale), "killed_groups": killed_groups}
 
     # ------------------------------------------------------------- 构建主循环
@@ -242,6 +253,9 @@ class Scheduler:
             await self.db.set_build_status(
                 build_id, final, _now(), detail=detail, finished=True
             )
+            # 到这里所有在途步骤的进程组均已清空、终态已落库、名额已释放，
+            # 才登记并投递终态回调，避免烧录服务在文件仍被改写时提前烧录
+            await self._notify_terminal(build_id)
         finally:
             self._build_events.pop(build_id, None)
             self._build_tasks.pop(build_id, None)

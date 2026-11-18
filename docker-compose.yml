@@ -10,12 +10,35 @@ services:
       PIPELINE_MAX_PARALLEL: "2"
       PIPELINE_MAX_STEPS: "12"
       PIPELINE_DATA_DIR: "/data"
+      # 终态回调投递参数：接收端短暂不可用时按 2s 起步指数退避重试
+      PIPELINE_CALLBACK_TIMEOUT_SECONDS: "5"
+      PIPELINE_CALLBACK_RETRY_BASE_SECONDS: "2"
+      PIPELINE_CALLBACK_RETRY_MAX_SECONDS: "300"
     volumes:
       # 挂载工作目录：所有命令在此目录下按构建隔离执行，重启后数据保留
       - pipeline-data:/data
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health').status==200 else 1)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # 本地演示接收端：模拟烧录服务，接收并去重终态回调
+  # API: http://localhost:9000/callbacks （容器内地址 http://receiver:9000）
+  receiver:
+    build: .
+    image: firmware-pipeline:latest
+    container_name: firmware-callback-receiver
+    command: ["python", "-m", "receiver.app"]
+    ports:
+      - "9000:9000"
+    environment:
+      RECEIVER_HOST: "0.0.0.0"
+      RECEIVER_PORT: "9000"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:9000/health').status==200 else 1)"]
       interval: 10s
       timeout: 5s
       retries: 5
